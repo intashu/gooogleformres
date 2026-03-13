@@ -1,4 +1,5 @@
 import io
+import math
 from typing import Optional, Tuple
 
 import pandas as pd
@@ -12,6 +13,7 @@ st.set_page_config(
     page_title="Stormwater Training Feedback Dashboard",
     page_icon="📊",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 # -----------------------------
@@ -52,6 +54,26 @@ CUSTOM_CSS = """
 [data-testid="stSidebar"] {
   background: linear-gradient(180deg, rgba(8,20,39,0.98) 0%, rgba(6,14,30,0.98) 100%);
   border-right: 1px solid rgba(135,170,255,0.12);
+}
+
+/* Download button styling */
+div[data-testid="stDownloadButton"] > button {
+  background: #ffffff !important;
+  color: #000000 !important;
+  border: 1px solid rgba(255,255,255,0.9) !important;
+  border-radius: 999px !important;
+  font-weight: 700 !important;
+  box-shadow: 0 10px 24px rgba(0,0,0,0.18);
+}
+div[data-testid="stDownloadButton"] > button:hover {
+  background: #f2f2f2 !important;
+  color: #000000 !important;
+  border-color: #ffffff !important;
+}
+div[data-testid="stDownloadButton"] > button:focus:not(:active) {
+  color: #000000 !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 0.2rem rgba(255,255,255,0.25) !important;
 }
 
 .block-container {
@@ -204,36 +226,6 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # -----------------------------
 # Utilities
 # -----------------------------
-
-
-def ensure_series(obj) -> pd.Series:
-    if obj is None:
-        return pd.Series(dtype="object")
-    if isinstance(obj, pd.DataFrame):
-        if obj.shape[1] == 0:
-            return pd.Series(dtype="object")
-        return obj.iloc[:, 0]
-    if isinstance(obj, pd.Series):
-        return obj
-    return pd.Series(obj)
-
-
-def clamp_pct(value) -> float:
-    if isinstance(value, pd.DataFrame):
-        if value.empty:
-            return 0.0
-        value = value.iloc[:, 0]
-    if isinstance(value, pd.Series):
-        if value.empty:
-            return 0.0
-        numeric = pd.to_numeric(value, errors="coerce").dropna()
-        value = float(numeric.iloc[0]) if not numeric.empty else 0.0
-    try:
-        value = float(value)
-    except Exception:
-        value = 0.0
-    return max(0.0, min(100.0, value))
-
 def normalize_col_map(df: pd.DataFrame) -> dict:
     return {c.lower().strip(): c for c in df.columns}
 
@@ -248,8 +240,7 @@ def find_col(df: pd.DataFrame, keywords: list[str]) -> Optional[str]:
 
 
 def to_yes_pct(series: pd.Series) -> float:
-    series = ensure_series(series)
-    if series.empty:
+    if series is None or series.empty:
         return 0.0
     s = series.astype(str).str.strip().str.lower()
     valid = s[s.ne("")]
@@ -260,8 +251,7 @@ def to_yes_pct(series: pd.Series) -> float:
 
 
 def to_good_pct(series: pd.Series) -> float:
-    series = ensure_series(series)
-    if series.empty:
+    if series is None or series.empty:
         return 0.0
     s = series.astype(str).str.strip().str.lower()
     valid = s[s.ne("")]
@@ -318,7 +308,7 @@ def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 def latest_non_empty(df: pd.DataFrame, col: Optional[str]) -> str:
     if not col or col not in df.columns:
         return "—"
-    vals = ensure_series(df[col]).dropna().astype(str)
+    vals = df[col].dropna().astype(str)
     vals = vals[vals.str.strip().ne("")]
     if vals.empty:
         return "—"
@@ -354,7 +344,7 @@ def build_gauge(value: float) -> go.Figure:
 
 
 def render_summary_bar(label: str, pct: float):
-    pct = clamp_pct(pct)
+    pct = max(0, min(100, pct))
     st.markdown(
         f"""
         <div class="summary-item">
@@ -512,9 +502,8 @@ with col1:
     render_summary_bar("Useful for future tool integration", integration_pct)
     render_summary_bar("Daily planning usefulness rated Good", readiness_pct)
 
-    ts_series = ensure_series(df[ts_col]) if ts_col and ts_col in df.columns else pd.Series(dtype="datetime64[ns]")
-    if not ts_series.dropna().empty:
-        trend = df.assign(ResponseDate=pd.to_datetime(ts_series, errors="coerce").dt.date).groupby("ResponseDate").size().reset_index(name="Responses")
+    if ts_col and not df[ts_col].dropna().empty:
+        trend = df.assign(ResponseDate=df[ts_col].dt.date).groupby("ResponseDate").size().reset_index(name="Responses")
         fig = px.area(trend, x="ResponseDate", y="Responses")
         fig.update_traces(line_color="#7AA2FF", fillcolor="rgba(83,224,213,0.24)")
         fig.update_layout(
