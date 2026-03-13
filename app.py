@@ -1,5 +1,4 @@
 import io
-import math
 from typing import Optional, Tuple
 
 import pandas as pd
@@ -226,6 +225,58 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # -----------------------------
 # Utilities
 # -----------------------------
+
+
+def deduplicate_columns(columns) -> list[str]:
+    seen = {}
+    output = []
+    for col in columns:
+        base = str(col).strip() if str(col).strip() else "Unnamed"
+        count = seen.get(base, 0)
+        if count == 0:
+            output.append(base)
+        else:
+            output.append(f"{base} ({count+1})")
+        seen[base] = count + 1
+    return output
+
+
+def get_series(df: pd.DataFrame, col: Optional[str]) -> pd.Series:
+    if not col or col not in df.columns:
+        return pd.Series(dtype=object)
+    data = df[col]
+    if isinstance(data, pd.DataFrame):
+        if data.shape[1] == 0:
+            return pd.Series(dtype=object)
+        return data.iloc[:, 0]
+    return data
+
+
+def scalar_float(value, default: float = 0.0) -> float:
+    if value is None:
+        return default
+    if isinstance(value, pd.DataFrame):
+        if value.empty:
+            return default
+        value = value.iloc[0, 0]
+    elif isinstance(value, pd.Series):
+        if value.empty:
+            return default
+        non_null = value.dropna()
+        if non_null.empty:
+            return default
+        value = non_null.iloc[0]
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    if pd.isna(value):
+        return default
+    return value
+
+
+def clamp_pct(value) -> float:
+    return max(0.0, min(100.0, scalar_float(value, 0.0)))
 def normalize_col_map(df: pd.DataFrame) -> dict:
     return {c.lower().strip(): c for c in df.columns}
 
@@ -296,19 +347,19 @@ def load_data(source_mode: str, sheet_id: str, gid: str, apps_script_url: str) -
 
 def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
+    out.columns = deduplicate_columns(out.columns)
     for col in out.columns:
-        if out[col].dtype == object:
-            out[col] = out[col].fillna("").astype(str).str.strip()
+        series = get_series(out, col)
+        if series.dtype == object:
+            out[col] = series.fillna("").astype(str).str.strip()
     ts_col = find_col(out, ["timestamp", "date", "time"])
     if ts_col:
-        out[ts_col] = pd.to_datetime(out[ts_col], errors="coerce")
+        out[ts_col] = pd.to_datetime(get_series(out, ts_col), errors="coerce")
     return out
 
 
 def latest_non_empty(df: pd.DataFrame, col: Optional[str]) -> str:
-    if not col or col not in df.columns:
-        return "—"
-    vals = df[col].dropna().astype(str)
+    vals = get_series(df, col).dropna().astype(str)
     vals = vals[vals.str.strip().ne("")]
     if vals.empty:
         return "—"
@@ -316,10 +367,11 @@ def latest_non_empty(df: pd.DataFrame, col: Optional[str]) -> str:
 
 
 def build_gauge(value: float) -> go.Figure:
+    value = clamp_pct(value)
     fig = go.Figure(
         go.Indicator(
             mode="gauge+number",
-            value=max(0, min(100, value)),
+            value=value,
             number={"suffix": "%", "font": {"size": 34, "color": "#F7FBFF"}},
             title={"text": "Positive response", "font": {"size": 16, "color": "#B5C7E8"}},
             gauge={
@@ -344,7 +396,7 @@ def build_gauge(value: float) -> go.Figure:
 
 
 def render_summary_bar(label: str, pct: float):
-    pct = max(0, min(100, pct))
+    pct = clamp_pct(pct)
     st.markdown(
         f"""
         <div class="summary-item">
@@ -426,10 +478,10 @@ future_training_col = find_col(df, ["future trainings", "future workshop"])
 name_col = find_col(df, ["participants name", "participant", "name"])
 designation_col = find_col(df, ["designation", "office"])
 
-positive_pct = to_yes_pct(df[training_useful_col]) if training_useful_col else 0.0
-future_pct = to_yes_pct(df[future_training_col]) if future_training_col else 0.0
-integration_pct = to_yes_pct(df[integration_col]) if integration_col else 0.0
-readiness_pct = to_good_pct(df[daily_use_col]) if daily_use_col else 0.0
+positive_pct = to_yes_pct(get_series(df, training_useful_col)) if training_useful_col else 0.0
+future_pct = to_yes_pct(get_series(df, future_training_col)) if future_training_col else 0.0
+integration_pct = to_yes_pct(get_series(df, integration_col)) if integration_col else 0.0
+readiness_pct = to_good_pct(get_series(df, daily_use_col)) if daily_use_col else 0.0
 
 snapshot_date = pd.Timestamp.now().strftime("%d %b %Y, %I:%M:%S %p")
 
@@ -502,8 +554,9 @@ with col1:
     render_summary_bar("Useful for future tool integration", integration_pct)
     render_summary_bar("Daily planning usefulness rated Good", readiness_pct)
 
-    if ts_col and not df[ts_col].dropna().empty:
-        trend = df.assign(ResponseDate=df[ts_col].dt.date).groupby("ResponseDate").size().reset_index(name="Responses")
+    ts_series = get_series(df, ts_col)
+    if ts_col and not ts_series.dropna().empty:
+        trend = df.assign(ResponseDate=ts_series.dt.date).groupby("ResponseDate").size().reset_index(name="Responses")
         fig = px.area(trend, x="ResponseDate", y="Responses")
         fig.update_traces(line_color="#7AA2FF", fillcolor="rgba(83,224,213,0.24)")
         fig.update_layout(
